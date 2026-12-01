@@ -79,6 +79,7 @@ c1, c2, c3 = st.columns([2, 1, 1])
 ticker_in = c1.text_input("Тикер (напр. AAPL, MSFT, KO)", value=st.session_state.get("ticker", "AAPL")).strip().upper()
 if c2.button("Анализирай", type="primary", use_container_width=True):
     st.session_state["ticker"] = ticker_in
+    st.session_state["do_export"] = True
     st.session_state.get("prices", {}).pop(ticker_in, None)
 refresh = c3.button("Обнови цената", use_container_width=True)
 
@@ -179,6 +180,28 @@ m5.metric("ROIC", plain_pct(R["roic"]))
 if pricedata and "ts" in pricedata and "error" not in pricedata:
     st.caption(f"Цена от Yahoo Finance, взета в {dt.datetime.fromtimestamp(pricedata['ts']):%H:%M:%S} "
                f"(безплатните данни на Yahoo може да са със забавяне до ~15 мин). Опреснява се автоматично на всяка минута при действие.")
+
+# ---- запис в общата Google таблица ----
+import sheets_export as sx
+
+sheet_on = sx.configured(st.secrets)
+row = sx.build_row(R, ticker)
+if sheet_on and st.session_state.pop("do_export", False):
+    try:
+        st.session_state["export_msg"] = ("ok", f"Редът за {ticker} е {sx.write_row(st.secrets, row)} в Google таблицата.")
+    except Exception as e:
+        st.session_state["export_msg"] = ("err", f"Не успях да запиша в таблицата: {e}")
+if sheet_on:
+    kind, msg = st.session_state.get("export_msg", (None, None))
+    if kind == "ok":
+        st.success(msg)
+    elif kind == "err":
+        st.error(msg)
+    if st.button("Запиши отново в таблицата"):
+        st.session_state["do_export"] = True
+        st.rerun()
+else:
+    st.caption("Google таблицата не е настроена – вижте стъпките в README.md, раздел „Обща Google таблица“.")
 
 tabs = st.tabs(["Оценка", "Дълг и ROIC", "Прогнози и анализатори", "Alpha Spread", "Риск и възможности", "Данни"])
 

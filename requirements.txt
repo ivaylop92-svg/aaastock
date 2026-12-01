@@ -5,3 +5,5 @@ numpy
 requests
 beautifulsoup4
 lxml
+gspread>=6.0
+google-auth
