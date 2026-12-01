@@ -1,0 +1,7 @@
+streamlit>=1.30
+yfinance>=0.2.40
+pandas
+numpy
+requests
+beautifulsoup4
+lxml
