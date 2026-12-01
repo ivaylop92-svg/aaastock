@@ -47,6 +47,11 @@ def find_row(values: list[list], date_str: str, ticker: str) -> Optional[int]:
     return None
 
 
+def is_blank(values) -> bool:
+    """Истина за напълно празен раздел – Google връща [] или един празен ред ([[]], [['']])."""
+    return not any(str(c).strip() for row in (values or []) for c in row)
+
+
 def _col_letter(n: int) -> str:
     s = ""
     while n:
@@ -67,7 +72,7 @@ def write_row(secrets, row: list) -> str:
     except gspread.WorksheetNotFound:
         ws = sh.add_worksheet(title=SHEET_NAME, rows=1000, cols=len(HEADER))
     values = ws.get_all_values()
-    if not values:
+    if is_blank(values):
         ws.update(range_name="A1", values=[HEADER])
         values = [HEADER]
     elif values[0][: len(HEADER)] != HEADER:
