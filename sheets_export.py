@@ -7,6 +7,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Optional
 
+SHEET_NAME = "Анализи"   # отделен раздел – не пипа другите ви раздели
+
 HEADER = [
     "Дата", "Тикер", "Компания", "Цена (USD)",
     "DCF (USD)", "EPS метод (USD)", "Шилър (USD)", "EBITDA (USD)",
@@ -60,14 +62,17 @@ def write_row(secrets, row: list) -> str:
     creds = dict(secrets["gcp_service_account"])
     gc = gspread.service_account_from_dict(creds)
     sh = gc.open_by_key(secrets["sheet_id"])
-    ws = sh.sheet1
+    try:
+        ws = sh.worksheet(SHEET_NAME)
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=SHEET_NAME, rows=1000, cols=len(HEADER))
     values = ws.get_all_values()
-    if not values or values[0][: len(HEADER)] != HEADER:
-        if not values:
-            ws.update(range_name="A1", values=[HEADER])
-            values = [HEADER]
-        else:
-            raise RuntimeError("Първият ред на таблицата не съвпада със заглавията. Използвайте празна таблица.")
+    if not values:
+        ws.update(range_name="A1", values=[HEADER])
+        values = [HEADER]
+    elif values[0][: len(HEADER)] != HEADER:
+        raise RuntimeError(f"В раздела „{SHEET_NAME}“ има други данни в първия ред. "
+                           f"Преименувайте или изтрийте този раздел и опитайте пак.")
     n = find_row(values, row[0], row[1])
     if n:
         ws.update(range_name=f"A{n}:{_col_letter(len(row))}{n}", values=[row], value_input_option="USER_ENTERED")
