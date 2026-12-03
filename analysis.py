@@ -21,6 +21,9 @@ DEFAULT_PARAMS = {
     "discount_rate": None,     # None = от бета (CAPM)
     "use": {"DCF": True, "EPS": True, "Шилър": True, "EBITDA": True},
     "alpha_manual": None,
+    "sector_mode": True,       # множители по сектор / сравними компании вместо фиксирани числа
+    "leader_bonus": True,      # бонус до +30% за лидери
+    "peer_multiples": None,    # {"pe", "ev_ebitda", "n", "rows"} от data_sources.fetch_peer_multiples
 }
 
 
@@ -114,6 +117,38 @@ def run_analysis(price_data: Optional[dict], fund: Optional[dict], market_cape: 
 
     discount = p["discount_rate"] if p["discount_rate"] is not None else val.capm_discount_rate(beta)
 
+    ebitda_ttm = ttm.get("ebitda")
+    my_roic = val.roic(ttm.get("ebit"), bal.get("tax_rate"), total_debt, bal.get("equity"), cash)
+
+    # ---- множители: по сектор (или сравними компании) + бонус за лидери ----
+    sector = info.get("sector")
+    peers = p.get("peer_multiples") or {}
+    sec_pe, sec_ev = val.SECTOR_MULTIPLES.get(sector, (None, None))
+    if p["sector_mode"]:
+        if peers.get("pe") or peers.get("ev_ebitda"):
+            base_pe = peers.get("pe") or sec_pe or p["exit_pe"]
+            base_ev = peers.get("ev_ebitda") or sec_ev or p["ebitda_multiple"]
+            m_src = f"медиана на {peers.get('n')} сравними компании"
+        elif sector in val.SECTOR_MULTIPLES:
+            base_pe, base_ev = sec_pe, sec_ev
+            m_src = f"ориентир за сектор „{sector}“ (приблизителен, не жив)"
+        else:
+            base_pe, base_ev = p["exit_pe"], p["ebitda_multiple"]
+            m_src = "ръчно зададени (секторът не е известен)"
+    else:
+        base_pe, base_ev, m_src = p["exit_pe"], p["ebitda_multiple"], "ръчно зададени"
+    prem, prem_why = 0.0, []
+    if p["sector_mode"] and p["leader_bonus"]:
+        prem, prem_why = val.leader_premium(my_roic, info.get("revenueGrowth"), info.get("profitMargins"),
+                                            _mul(info.get("marketCap"), r_px))
+    exit_pe, ev_mult = base_pe * (1 + prem), base_ev * (1 + prem)
+    if p["sector_mode"] and sector in val.EBITDA_POOR_FIT:
+        warnings.append(f"EBITDA не е подходяща мярка за сектор „{sector}“ (банки, имотни фондове) – "
+                        f"изключете този метод от средната оценка.")
+    multiples = {"sector": sector, "source": m_src, "base_pe": base_pe, "base_ev_ebitda": base_ev,
+                 "premium": prem, "premium_why": prem_why, "pe_used": exit_pe, "ev_used": ev_mult,
+                 "peers": peers.get("rows"), "sector_mode": p["sector_mode"]}
+
     # ---- 4-те метода ----
     fcf_ttm = ttm.get("fcf")
     fcf_base = fcf_ttm
@@ -122,21 +157,20 @@ def run_analysis(price_data: Optional[dict], fund: Optional[dict], market_cape: 
     dcf = val.dcf_fair_value(fcf_base, growth, p["terminal_growth"], discount, net_debt, shares)
 
     eps_ttm = _first(_mul(info.get("trailingEps"), r_fin), ttm.get("eps"))
-    eps_v = val.eps_fair_value(eps_ttm, growth, p["exit_pe"], p["required_return"])
+    eps_v = val.eps_fair_value(eps_ttm, growth, exit_pe, p["required_return"])
 
     eps_hist = ann.get("eps", [])
     shiller_v, norm_eps, n_years = val.shiller_fair_value(eps_hist, p["inflation"], p["shiller_pe"])
     if 0 < n_years < 8:
         warnings.append(f"Шилър методът използва само {n_years} г. история на EPS (класическият е 10 г.) – вземете го с резерва.")
 
-    ebitda_ttm = ttm.get("ebitda")
-    ebitda_v = val.ebitda_fair_value(ebitda_ttm, p["ebitda_multiple"], net_debt, shares)
+    ebitda_v = val.ebitda_fair_value(ebitda_ttm, ev_mult, net_debt, shares)
 
     notes = {
         "DCF": f"FCF {_fmt(fcf_base)}, растеж {growth:.1%} → {p['terminal_growth']:.1%}, дисконт {discount:.1%}",
-        "EPS": f"EPS {_fmt(eps_ttm, 2)}, растеж {growth:.1%}, P/E {p['exit_pe']:.0f}, доходност {p['required_return']:.0%}, 5 г.",
+        "EPS": f"EPS {_fmt(eps_ttm, 2)}, растеж {growth:.1%}, P/E {exit_pe:.1f}, доходност {p['required_return']:.0%}, 5 г.",
         "Шилър": f"Нормализиран EPS {_fmt(norm_eps, 2)} ({n_years} г., инфлация {p['inflation']:.1%}) × P/E {p['shiller_pe']:.0f}",
-        "EBITDA": f"EBITDA {_fmt(ebitda_ttm)} × {p['ebitda_multiple']:.1f}, нетен дълг {_fmt(net_debt)}",
+        "EBITDA": f"EBITDA {_fmt(ebitda_ttm)} × {ev_mult:.1f}, нетен дълг {_fmt(net_debt)}",
     }
     values = {"DCF": dcf, "EPS": eps_v, "Шилър": shiller_v, "EBITDA": ebitda_v}
     methods = [
@@ -148,10 +182,9 @@ def run_analysis(price_data: Optional[dict], fund: Optional[dict], market_cape: 
     blended_up = val.upside(blended, price)
     spread = (max(chosen) / min(chosen)) if len(chosen) >= 2 and min(chosen) > 0 else None
 
-    # ---- дълг и ROIC ----
+    # ---- дълг ----
     dm = val.debt_metrics(total_debt, cash, ebitda_ttm, ttm.get("ebit"), ttm.get("interest"),
                           bal.get("equity"), bal.get("current_assets"), bal.get("current_liabilities"))
-    my_roic = val.roic(ttm.get("ebit"), bal.get("tax_rate"), total_debt, bal.get("equity"), cash)
 
     # ---- анализатори ----
     target = _mul(info.get("targetMeanPrice"), r_px)
@@ -223,7 +256,7 @@ def run_analysis(price_data: Optional[dict], fund: Optional[dict], market_cape: 
         "verdict": val.verdict(blended_up), "spread": spread, "debt": dm, "roic": my_roic,
         "analysts": analysts, "forecasts": forecasts, "alpha": alpha_res,
         "risks": risks, "opportunities": opps, "risk_level": val.risk_level(risks),
-        "warnings": warnings, "fx_notes": fx_notes, "market_cape": market_cape,
+        "warnings": warnings, "fx_notes": fx_notes, "market_cape": market_cape, "multiples": multiples,
     }
 
 

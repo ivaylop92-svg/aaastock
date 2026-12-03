@@ -33,6 +33,11 @@ def load_alpha(t: str):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def load_peers(tickers: tuple):
+    return ds.fetch_peer_multiples(list(tickers))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def load_fx(cur: str):
     return ds.fetch_fx_rate(cur)
 
@@ -114,18 +119,38 @@ fcf_basis = sb.radio("Базов FCF", ["Последните 12 месеца", 
 sb.subheader("Растеж")
 manual_g = sb.checkbox("Задай растежа ръчно")
 g_val = sb.slider("Годишен растеж на печалбата/FCF", -0.05, 0.30, 0.08, 0.005, format="%.3f") if manual_g else None
+sb.subheader("Множители (EPS и EBITDA)")
+sector_mode = sb.checkbox("По сектор, не фиксирани числа", value=True,
+                          help="P/E и EV/EBITDA се вземат от ориентир за сектора на компанията или от медиана на сравнимите компании, които посочите.")
+leader_bonus = sb.checkbox("Бонус за лидери (до +30%)", value=True, disabled=not sector_mode,
+                           help="По ROIC, растеж на приходите, нетна маржа и размер.")
+peers_in = sb.text_input("Сравними компании (тикери със запетая, по желание)", disabled=not sector_mode,
+                         help="Напр. за AMD: NVDA, INTC, AVGO. Ако са посочени, медианата им замества ориентира за сектора.")
+if sector_mode:
+    exit_pe, ebitda_mult = 18.0, 12.0   # резервни, ако секторът е неизвестен
+else:
+    exit_pe = sb.slider("Целеви P/E след 5 години", 8.0, 35.0, 18.0, 0.5)
+    ebitda_mult = sb.slider("EV/EBITDA мултипликатор", 5.0, 25.0, 12.0, 0.5)
 sb.subheader("EPS метод")
-exit_pe = sb.slider("Целеви P/E след 5 години", 8.0, 35.0, 18.0, 0.5)
 req_ret = sb.slider("Желана годишна доходност", 0.06, 0.20, 0.10, 0.005, format="%.3f")
 sb.subheader("Шилър")
 sh_pe = sb.slider("Целеви P/E (CAPE)", 10.0, 35.0, 18.0, 0.5)
 infl = sb.slider("Инфлация за корекция на EPS", 0.0, 0.06, 0.025, 0.005, format="%.3f")
-sb.subheader("EBITDA")
-ebitda_mult = sb.slider("EV/EBITDA мултипликатор", 5.0, 25.0, 12.0, 0.5)
 sb.subheader("Кои методи да влизат в средната оценка")
 use = {m: sb.checkbox(m, value=True, key=f"use_{m}") for m in ("DCF", "EPS", "Шилър", "EBITDA")}
 sb.subheader("Alpha Spread (ръчно, ако не се чете автоматично)")
 alpha_manual = sb.number_input("Вътрешна стойност на акция", min_value=0.0, value=0.0, step=1.0) or None
+
+peer_tickers = tuple(dict.fromkeys(
+    t.strip().upper() for t in peers_in.replace(";", ",").split(",") if t.strip() and t.strip().upper() != ticker))[:8]
+peer_data = None
+if sector_mode and peer_tickers:
+    with st.spinner("Взимам множители на сравнимите компании…"):
+        pm = load_peers(peer_tickers)
+    if "error" in pm:
+        sb.warning(pm["error"])
+    else:
+        peer_data = pm
 
 params = {
     "discount_rate": discount, "terminal_growth": terminal,
@@ -133,6 +158,7 @@ params = {
     "growth_override": g_val, "exit_pe": exit_pe, "required_return": req_ret,
     "shiller_pe": sh_pe, "inflation": infl, "ebitda_multiple": ebitda_mult,
     "use": use, "alpha_manual": alpha_manual,
+    "sector_mode": sector_mode, "leader_bonus": leader_bonus, "peer_multiples": peer_data,
 }
 # Курсове към USD за валутите, които се срещат в данните (отчети, борсова цена, Alpha Spread)
 currencies = set()
@@ -215,6 +241,21 @@ with tabs[0]:
         "Допускания": r["note"],
     } for r in R["methods"]]
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    mu = R["multiples"]
+    if mu["sector_mode"]:
+        line = (f"**Множители за EPS и EBITDA:** {mu['source']}. Базови: P/E {mu['base_pe']:.1f}, "
+                f"EV/EBITDA {mu['base_ev_ebitda']:.1f}.")
+        if mu["premium"] > 0:
+            line += (f" Бонус за лидер **+{mu['premium']:.0%}** ({'; '.join(mu['premium_why'])}) → "
+                     f"използвани P/E {mu['pe_used']:.1f}, EV/EBITDA {mu['ev_used']:.1f}.")
+        else:
+            line += " Няма бонус за лидер."
+        st.markdown(line)
+        if mu["peers"]:
+            st.dataframe(pd.DataFrame([{"Тикер": r["ticker"], "Компания": r["name"],
+                                        "P/E": None if r["pe"] is None else round(r["pe"], 1),
+                                        "EV/EBITDA": None if r["ev_ebitda"] is None else round(r["ev_ebitda"], 1)}
+                                       for r in mu["peers"]]), hide_index=True, use_container_width=True)
     chart = {r["method"]: r["fair"] for r in R["methods"] if r["fair"] is not None}
     chart["Анализатори"] = R["analysts"]["target"]
     chart["Alpha Spread"] = R["alpha"]["intrinsic"] if R["alpha"]["comparable"] else None

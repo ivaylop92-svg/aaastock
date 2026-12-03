@@ -278,3 +278,50 @@ def risk_level(risks: list[dict]) -> str:
     if score >= 2:
         return "Умерен"
     return "Нисък"
+
+
+# ---------------------------------------------------------------------------
+# Множители по сектор и бонус за лидери
+# ---------------------------------------------------------------------------
+# Ориентировъчни дългосрочни "нормални" стойности (P/E, EV/EBITDA) по сектори на Yahoo Finance.
+# Това не са живи данни. Те са груба отправна точка и затова приложението позволява да посочите
+# конкретни сравними компании, чиято медиана тогава замества тази таблица.
+SECTOR_MULTIPLES: dict[str, tuple[float, float]] = {
+    "Technology": (25.0, 17.0),
+    "Communication Services": (18.0, 10.0),
+    "Healthcare": (20.0, 13.0),
+    "Financial Services": (12.0, 10.0),
+    "Consumer Cyclical": (18.0, 11.0),
+    "Consumer Defensive": (20.0, 13.0),
+    "Industrials": (20.0, 13.0),
+    "Energy": (12.0, 6.0),
+    "Utilities": (18.0, 10.0),
+    "Real Estate": (25.0, 16.0),
+    "Basic Materials": (15.0, 8.0),
+}
+EBITDA_POOR_FIT = {"Financial Services", "Real Estate"}   # EBITDA не е добра мярка за банки и имотни фондове
+
+
+def leader_premium(roic_: Optional[float], rev_growth: Optional[float], net_margin: Optional[float],
+                   mcap_usd: Optional[float], cap: float = 0.30) -> tuple[float, list[str]]:
+    """Бонус към множителите за лидери в сектора, до `cap` (30%). Точки по четири признака:
+    качество на капитала (ROIC), растеж, рентабилност и мащаб. Връща (бонус, причини)."""
+    prem, why = 0.0, []
+    if _ok(roic_):
+        if roic_ >= 0.25:
+            prem += 0.12; why.append(f"ROIC {roic_:.0%} (много висок)")
+        elif roic_ >= 0.15:
+            prem += 0.07; why.append(f"ROIC {roic_:.0%} (висок)")
+    if _ok(rev_growth):
+        if rev_growth >= 0.20:
+            prem += 0.08; why.append(f"растеж на приходите {rev_growth:.0%}")
+        elif rev_growth >= 0.10:
+            prem += 0.04; why.append(f"растеж на приходите {rev_growth:.0%}")
+    if _ok(net_margin) and net_margin >= 0.20:
+        prem += 0.05; why.append(f"нетна маржа {net_margin:.0%}")
+    if _ok(mcap_usd):
+        if mcap_usd >= 200e9:
+            prem += 0.05; why.append("мега-компания (над 200 млрд долара)")
+        elif mcap_usd >= 50e9:
+            prem += 0.03; why.append("голяма компания (над 50 млрд долара)")
+    return min(prem, cap), why

@@ -123,6 +123,7 @@ INFO_KEYS = (
     "trailingEps", "forwardEps", "currentPrice", "regularMarketPrice", "targetMeanPrice",
     "targetHighPrice", "targetLowPrice", "recommendationMean", "recommendationKey",
     "numberOfAnalystOpinions", "earningsGrowth", "earningsQuarterlyGrowth", "revenueGrowth", "marketCap",
+    "profitMargins", "operatingMargins", "trailingPE", "enterpriseToEbitda",
 )
 
 
@@ -226,6 +227,33 @@ def fetch_fundamentals(ticker: str) -> dict:
         },
         "estimates": estimates,
     }
+
+
+# ---------------------------------------------------------------------------
+# Сравними компании: медиана на P/E и EV/EBITDA
+# ---------------------------------------------------------------------------
+def fetch_peer_multiples(tickers: list[str]) -> dict:
+    """Медиана на текущия P/E и EV/EBITDA на посочените компании (само положителни стойности)."""
+    from statistics import median
+    try:
+        import yfinance as yf
+    except ImportError:
+        return {"error": "Липсва пакетът yfinance."}
+    rows = []
+    for t in tickers:
+        try:
+            info = yf.Ticker(t).info or {}
+        except Exception:
+            info = {}
+        pe, ev = _num(info.get("trailingPE")), _num(info.get("enterpriseToEbitda"))
+        rows.append({"ticker": t, "name": info.get("shortName") or t,
+                     "pe": pe if (pe and pe > 0) else None, "ev_ebitda": ev if (ev and ev > 0) else None})
+    pes = [r["pe"] for r in rows if r["pe"]]
+    evs = [r["ev_ebitda"] for r in rows if r["ev_ebitda"]]
+    if not pes and not evs:
+        return {"error": "Не успях да взема множители за посочените компании.", "rows": rows}
+    return {"pe": median(pes) if pes else None, "ev_ebitda": median(evs) if evs else None,
+            "n": max(len(pes), len(evs)), "rows": rows}
 
 
 # ---------------------------------------------------------------------------
