@@ -11,6 +11,16 @@ import valuation as val
 
 st.set_page_config(page_title="Оценка на акции", page_icon="📈", layout="wide")
 
+# Проверка, че всички файлове са от една и съща версия (често се качва само част от тях в GitHub)
+_missing = [n for n, ok in (
+    ("valuation.py", hasattr(val, "SECTOR_MULTIPLES") and hasattr(val, "leader_premium")),
+    ("data_sources.py", hasattr(ds, "fetch_peer_multiples")),
+) if not ok]
+if _missing:
+    st.error("Файловете в GitHub не са от една и съща версия. Качете наново: " + ", ".join(_missing)
+             + " (заедно с app.py и analysis.py), после рестартирайте приложението.")
+    st.stop()
+
 PRICE_MAX_AGE = 60  # секунди – по-стара цена от Yahoo Finance се опреснява автоматично
 
 
@@ -177,6 +187,10 @@ for c in sorted(x for x in currencies if x and x != "USD"):
         fx_errors.append(res["error"])
 
 R = analysis.run_analysis(pricedata, fund, market_cape, alpha, params, fx)
+if "multiples" not in R:
+    st.error("Файлът analysis.py в GitHub е от по-стара версия. Качете го наново (заедно с app.py, "
+             "valuation.py и data_sources.py), после рестартирайте приложението.")
+    st.stop()
 
 # ---------------------------------------------------------------------------
 # Горна лента
